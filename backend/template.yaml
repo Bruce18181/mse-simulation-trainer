@@ -1,0 +1,199 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  MSE Simulation Trainer - standalone deployment (API Gateway + Lambda + DynamoDB + Bedrock).
+  Frontend is served by a Lambda behind the same API Gateway, so the whole app lives
+  behind one URL with no Amplify/CloudFront dependency.
+
+Parameters:
+  BedrockModelId:
+    Type: String
+    Default: au.anthropic.claude-sonnet-4-6
+    Description: Bedrock model ID (or cross-region inference profile ID) to invoke.
+  Passcode:
+    Type: String
+    NoEcho: true
+    Default: changeme123
+    Description: Shared passcode required to use the app. Override at deploy time with --parameter-overrides Passcode=<your-passcode>.
+  FeedbackPasscode:
+    Type: String
+    NoEcho: true
+    Default: changeme789
+    Description: Separate passcode for the stakeholder feedback review view (reachable at <ApiUrl>/#feedback-admin). Deliberately distinct from Passcode -- a stakeholder reviewing feedback does not need, and cannot gain, access to the app itself.
+  AuthSecret:
+    Type: String
+    NoEcho: true
+    Default: please-change-this-secret-before-deploying
+    Description: Secret used to sign session tokens. Override at deploy time with a long random string (e.g. output of `openssl rand -hex 32`).
+  AllowedOrigin:
+    Type: String
+    Default: "*"
+    Description: CORS Access-Control-Allow-Origin value. Safe to leave as "*" since the app itself is passcode-gated.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 29
+    MemorySize: 512
+    Environment:
+      Variables:
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        PASSCODE: !Ref Passcode
+        FEEDBACK_PASSCODE: !Ref FeedbackPasscode
+        AUTH_SECRET: !Ref AuthSecret
+        ALLOWED_ORIGIN: !Ref AllowedOrigin
+        RECORDS_TABLE: !Ref RecordsTable
+
+Resources:
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+          - X-Device-Id
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+
+  RecordsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: auth_handler.handler
+      Events:
+        Login:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/auth/login
+            Method: POST
+
+  AiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: ai_handler.handler
+      Timeout: 29
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource:
+                - !Sub 'arn:aws:bedrock:*::foundation-model/*'
+                - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*'
+      Events:
+        Invoke:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/ai/invoke
+            Method: POST
+        Prompt:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/ai/prompt
+            Method: POST
+
+  StorageFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: storage_handler.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RecordsTable
+      Events:
+        Put:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/storage/put
+            Method: POST
+        Get:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/storage/get
+            Method: GET
+        List:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/storage/list
+            Method: GET
+
+  FeedbackFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: feedback_handler.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RecordsTable
+      Events:
+        Login:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/feedback/login
+            Method: POST
+        Submit:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/feedback/submit
+            Method: POST
+        List:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/feedback/list
+            Method: GET
+
+  StaticSiteFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: static_site/
+      Handler: static_handler.handler
+      MemorySize: 256
+      Events:
+        Root:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /
+            Method: GET
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: GET
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for the app (frontend + API, all in one).
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
