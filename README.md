@@ -1,9 +1,3 @@
-<<<<<<< HEAD
-# mse-simulation-trainer-main
-=======
-<<<<<<< HEAD
-# mee-preceptor
-=======
 # MSE Simulation Trainer — standalone AWS deployment
 
 A standalone version of the MSE Simulation Trainer, rebuilt to run on your own AWS account
@@ -185,5 +179,3 @@ it) from your AWS account.
 - **Nothing loads at the `ApiUrl` / blank page** — confirm you copied `frontend/dist/*` into
   `backend/static_site/dist/` *before* running `sam build` for the frontend-serving Lambda to
   pick it up, then redeployed.
->>>>>>> e0b6fea (Initial commit)
->>>>>>> c1abc15 (Initial commit)
